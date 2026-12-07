@@ -31,7 +31,7 @@ resources:
         - task_key: gold_aggregate
           depends_on: [{ task_key: silver_transform }]
           notebook_task:
-            notebook_path: ../src/nasa_neows/03_gold_aggregate.py
+            notebook_path: ../src/nasa_neows/03_gold_aggregate.sql
             # Parâmetro da task: só a Gold lê. Se fosse parâmetro do Job, valeria para todas e venceria o base_parameters.
             base_parameters:
               top_n: "50"

@@ -16,7 +16,7 @@ resources/nasa_neows.job.yml    # job com 3 tasks encadeadas, compute serverless
 src/nasa_neows/
   01_bronze_ingest.py           # API -> landing (arquivos) -> neows.bronze.neo_feed_raw (Auto Loader)
   02_silver_transform.py        # Bronze -> neows.silver.neo_approaches
-  03_gold_aggregate.py          # Silver -> neows.gold.*
+  03_gold_aggregate.sql         # Silver -> neows.gold.* (só SQL)
 ```
 
 Cada notebook declara suas tabelas no topo. Não há notebook de configuração compartilhada.
@@ -148,9 +148,9 @@ O que pesa no código:
 | Landing | `/Volumes/neows/bronze/landing/feed/ingestao=AAAA-MM-DD/<início>_<fim>.json` | 1 arquivo = 1 resposta da API conferida | arquivo novo por dia e janela |
 | Bronze | `neows.bronze.neo_feed_raw` | 1 arquivo da landing, JSON inteiro em `raw_json` | Auto Loader, checkpoint em `checkpoints/feed` |
 | Silver | `neows.silver.neo_approaches` | 1 aproximação: `(neo_id, approach_date, orbiting_body)`, na versão mais recente | `MERGE` |
-| Gold | `neows.gold.neo_daily` | 1 dia | recalculada inteira |
-| Gold | `neows.gold.neo_monthly` | 1 mês | recalculada inteira |
-| Gold | `neows.gold.neo_closest_approaches` | as 50 posições de passagens mais próximas | recalculada inteira |
+| Gold | `neows.gold.neo_daily` | 1 dia | `CREATE OR REPLACE` |
+| Gold | `neows.gold.neo_monthly` | 1 mês | `CREATE OR REPLACE` |
+| Gold | `neows.gold.neo_closest_approaches` | as `top_n` posições de passagens mais próximas | `CREATE OR REPLACE` |
 
 **Landing e Bronze** (as duas etapas do `01_bronze_ingest`, como no sismos)
 - **Extração:** cada janela de 8 dias é buscada, conferida e só então gravada como arquivo. O arquivo é a resposta como veio, sem reprocessar o JSON. A única diferença é a `api_key` mascarada: a NeoWs devolve a chave dentro do corpo, e ela não pode parar num arquivo.
@@ -178,10 +178,11 @@ O que pesa no código:
 - Entre as várias ingestões da mesma aproximação, fica a mais recente.
 - O `MERGE` só atualiza quando o `row_hash` (SHA-256 das colunas de negócio) muda. Rodar de novo sem revisão da NASA mexe em **zero linhas**. Quando há revisão, o CDF guarda o antes e o depois (`table_changes`).
 
-**Gold**
-- Só `orbiting_body = 'Earth'` e `qualidade_ok`, sempre calculada direto da Silver (contagem de asteroides distintos não pode ser somada de uma Gold para outra).
+**Gold** (notebook só de SQL, como o `04_gold` do curso)
+- Cada tabela é um `CREATE OR REPLACE TABLE ... COMMENT '...' AS SELECT`, seguido de uma consulta de leitura. O `COMMENT` diz de onde a tabela vem e como **não** usá-la.
+- Só `orbiting_body = 'Earth'` e `qualidade_ok`, escrito uma vez numa view temporária, e sempre direto da Silver (contagem de asteroides distintos não pode ser somada de uma Gold para outra).
 - `neo_monthly` separa `asteroids_count` (asteroides distintos) de `approaches_count` (aproximações). `month_complete` diz se todos os dias do mês têm dado, e `mom_change_pct` só é calculado entre dois meses completos e consecutivos.
-- `neo_closest_approaches` usa `dense_rank`: distâncias empatadas dividem a posição, então pode haver mais de 50 linhas.
+- `neo_closest_approaches` usa `dense_rank`: distâncias empatadas dividem a posição, então pode haver mais linhas que as `top_n` posições.
 
 ## 5. Conferências
 
@@ -194,7 +195,8 @@ Toda conferência que falha derruba o job, que fica vermelho no Databricks. Nada
 | Bronze × landing | cada arquivo da landing está na Bronze exatamente uma vez | job falha |
 | Silver | chaves distintas da Bronze = linhas da Silver = chaves distintas da Silver (sem perda nem duplicata) | job falha antes da Gold |
 | Silver | quantas linhas cada regra de qualidade pega | exibe; a regra decide (sai, marca ou falha) |
-| Gold | soma da `neo_daily` = soma da `neo_monthly` = Silver filtrada | job falha |
+| Gold × Silver | soma da `neo_daily` = soma da `neo_monthly` = Silver filtrada | job falha (`assert_true`) |
+| Gold × Silver | `neo_closest_approaches` tem todas as `top_n` posições (ou todas as distâncias, se forem menos) e a posição 1 é a menor distância da Silver | job falha (`assert_true`) |
 
 Idempotência em cada etapa: a extração pelo nome fixo do arquivo (dia + janela), a Bronze pelo checkpoint do Auto Loader, a Silver pelo `MERGE` com `row_hash`. Rodar o Job duas vezes no mesmo dia: a 2ª não chama a API, não carrega linha e o `MERGE` mexe em 0 linhas.
 
