@@ -1,19 +1,65 @@
 # Databricks notebook source
 # MAGIC %md
-# MAGIC # 03 - Gold: indicadores de asteroides
-# MAGIC - `gold_neo_daily`: aproximações por dia
-# MAGIC - `gold_neo_monthly`: resumo mensal com variação vs. mês anterior
-# MAGIC - `gold_neo_closest_approaches`: ranking das passagens mais próximas da Terra
+# MAGIC # 03_gold_aggregate · da Silver para os indicadores de asteroides
+# MAGIC
+# MAGIC **neows_pipeline · NASA NeoWs (asteroides próximos da Terra) · camada Gold**
+# MAGIC
+# MAGIC | | |
+# MAGIC |---|---|
+# MAGIC | **Parâmetros** | nenhum |
+# MAGIC | **Entra** | `neows.silver.neo_approaches` |
+# MAGIC | **Sai** | `neows.gold.neo_daily` · 1 linha por dia |
+# MAGIC | | `neows.gold.neo_monthly` · 1 linha por mês |
+# MAGIC | | `neows.gold.neo_closest_approaches` · as 50 posições de passagens mais próximas |
+# MAGIC | **Filtro** | só `orbiting_body = 'Earth'` e `qualidade_ok`: a Silver guarda tudo, o filtro mora aqui |
+# MAGIC | **Regra** | recalculadas inteiras a cada execução, **direto da Silver**, com `COMMENT` e conferência no fim |
+# MAGIC
+# MAGIC A pergunta: **quantos asteroides passam perto da Terra, quantos são perigosos, quão rápido e quão perto.**
+# MAGIC
+# MAGIC | Tabela | Grão | Responde |
+# MAGIC |---|---|---|
+# MAGIC | `neo_daily` | dia | quantos passam, quantos perigosos, quão rápido e quão perto |
+# MAGIC | `neo_monthly` | mês | o mesmo por mês, com % de perigosos e variação vs. mês anterior |
+# MAGIC | `neo_closest_approaches` | aproximação | ranking das passagens mais próximas da Terra |
+# MAGIC
+# MAGIC **Por que recalcular inteira**, se a Silver faz de tudo para não reescrever? Porque a Gold é **pequena** e
+# MAGIC **derivada**: tudo o que ela tem dá para refazer a partir da Silver, e o Delta guarda as versões anteriores mesmo assim.
+# MAGIC **Por que direto da Silver**: Gold calculada a partir de outra Gold soma contagens que não podem ser somadas
+# MAGIC (asteroides distintos por dia não somam asteroides distintos no mês).
 
 # COMMAND ----------
 
-# MAGIC %run ./00_config
+SILVER_TABLE = "neows.silver.neo_approaches"
+GOLD_DAILY_TABLE = "neows.gold.neo_daily"
+GOLD_MONTHLY_TABLE = "neows.gold.neo_monthly"
+GOLD_CLOSEST_TABLE = "neows.gold.neo_closest_approaches"
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## 0 · Escopo e gravação
+# MAGIC O filtro de escopo é escrito **uma vez** e vale para as três tabelas. A função `save` junta as duas coisas que
+# MAGIC toda Gold precisa: `overwrite` (com `overwriteSchema`, para a tabela acompanhar mudanças de coluna) e um
+# MAGIC `COMMENT` que aparece no Catalog Explorer, dizendo de onde a tabela vem e como **não** usá-la.
 
 # COMMAND ----------
 
 from pyspark.sql import functions as F, Window
 
-silver = spark.table(SILVER_TABLE).filter("orbiting_body = 'Earth'")
+silver = spark.table(SILVER_TABLE).filter("orbiting_body = 'Earth' AND qualidade_ok")
+
+def save(df, table: str, comment: str) -> None:
+    df.write.format("delta").mode("overwrite").option("overwriteSchema", "true").saveAsTable(table)
+    spark.sql(f"COMMENT ON TABLE {table} IS '{comment}'")
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## 1 · Por dia
+# MAGIC A chave da Silver é `(neo_id, approach_date, orbiting_body)`: num dia, cada asteroide aparece uma vez só com a
+# MAGIC Terra, então aqui asteroides = aproximações.
+
+# COMMAND ----------
 
 daily = (
     silver.groupBy("approach_date")
@@ -26,29 +72,65 @@ daily = (
         F.round(F.max("diameter_max_m"), 1).alias("largest_diameter_m"),
     )
 )
-daily.write.format("delta").mode("overwrite").option("overwriteSchema", "true").saveAsTable(GOLD_DAILY_TABLE)
+save(daily, GOLD_DAILY_TABLE,
+     "Aproximações de asteroides com a Terra por dia (UTC). Origem: neows.silver.neo_approaches, orbiting_body = Earth e qualidade_ok")
 
 # COMMAND ----------
 
-monthly = (
-    spark.table(GOLD_DAILY_TABLE)
+# MAGIC %md
+# MAGIC ## 2 · Por mês, direto da Silver
+# MAGIC - `asteroids_count` conta asteroides **distintos** no mês; `approaches_count` conta aproximações. Um asteroide que
+# MAGIC   passa duas vezes no mês conta 1 no primeiro e 2 no segundo.
+# MAGIC - O job busca uma janela móvel de 30 dias, então o primeiro e o último mês podem estar incompletos.
+# MAGIC   `month_complete` diz se todos os dias do mês têm dado, e `mom_change_pct` só é calculado entre dois meses
+# MAGIC   completos e consecutivos. Variação contra mês incompleto é queda ou alta que não existe.
+
+# COMMAND ----------
+
+by_month = (
+    silver
     .withColumn("month", F.date_trunc("month", "approach_date").cast("date"))
     .groupBy("month")
     .agg(
-        F.sum("asteroids_count").alias("asteroids_count"),
-        F.sum("hazardous_count").alias("hazardous_count"),
-        F.max("max_velocity_km_s").alias("max_velocity_km_s"),
-        F.min("closest_miss_lunar").alias("closest_miss_lunar"),
-        F.max("largest_diameter_m").alias("largest_diameter_m"),
+        F.countDistinct("neo_id").alias("asteroids_count"),
+        F.count("*").alias("approaches_count"),
+        F.countDistinct(F.when(F.col("is_hazardous"), F.col("neo_id"))).alias("hazardous_count"),
+        F.max("velocity_km_s").alias("max_velocity_km_s"),
+        F.min("miss_distance_lunar").alias("closest_miss_lunar"),
+        F.max("diameter_max_m").alias("largest_diameter_m"),
+        F.countDistinct("approach_date").alias("days_with_data"),
     )
+    .withColumn("days_in_month", F.dayofmonth(F.last_day("month")))
+    .withColumn("month_complete", F.col("days_with_data") == F.col("days_in_month"))
     .withColumn("hazardous_pct", F.round(100 * F.col("hazardous_count") / F.col("asteroids_count"), 2))
-    .withColumn("prev_month_count", F.lag("asteroids_count").over(Window.orderBy("month")))
+)
+
+w = Window.orderBy("month")
+monthly = (
+    by_month
+    .withColumn("prev_month", F.lag("month").over(w))
+    .withColumn("prev_month_complete", F.lag("month_complete").over(w))
+    .withColumn("prev_month_count", F.lag("asteroids_count").over(w))
     .withColumn(
         "mom_change_pct",
-        F.round(100 * (F.col("asteroids_count") - F.col("prev_month_count")) / F.col("prev_month_count"), 2),
+        F.when(
+            F.col("month_complete")
+            & F.col("prev_month_complete")
+            & (F.col("prev_month") == F.add_months("month", -1)),
+            F.round(100 * (F.col("asteroids_count") - F.col("prev_month_count")) / F.col("prev_month_count"), 2),
+        ),
     )
+    .drop("prev_month", "prev_month_complete")
 )
-monthly.write.format("delta").mode("overwrite").option("overwriteSchema", "true").saveAsTable(GOLD_MONTHLY_TABLE)
+save(monthly, GOLD_MONTHLY_TABLE,
+     "Asteroides por mês (UTC). asteroids_count = asteroides distintos; approaches_count = aproximações. "
+     "Meses com month_complete = false têm dias faltando e não devem ser comparados; mom_change_pct só existe "
+     "entre dois meses completos e consecutivos. Origem: neows.silver.neo_approaches, orbiting_body = Earth e qualidade_ok")
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## 3 · As passagens mais próximas
 
 # COMMAND ----------
 
@@ -60,7 +142,28 @@ closest = (
             "velocity_km_s", "diameter_avg_m", "is_hazardous", "jpl_url")
     .orderBy("rank_closest")
 )
-closest.write.format("delta").mode("overwrite").option("overwriteSchema", "true").saveAsTable(GOLD_CLOSEST_TABLE)
+save(closest, GOLD_CLOSEST_TABLE,
+     "Top 50 posições de passagens mais próximas da Terra no período carregado. Usa dense_rank: distâncias "
+     "empatadas dividem a posição, então pode haver mais de 50 linhas. Origem: neows.silver.neo_approaches, "
+     "orbiting_body = Earth e qualidade_ok")
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## 4 · Conferência
+# MAGIC As Gold diária e mensal repartem as mesmas aproximações de jeitos diferentes: a soma de cada uma tem que bater
+# MAGIC com a Silver filtrada. Diferença = alguma Gold perdeu ou duplicou linhas, e o job falha.
+
+# COMMAND ----------
+
+check = {
+    "silver": silver.count(),
+    "daily": spark.table(GOLD_DAILY_TABLE).agg(F.sum("asteroids_count")).first()[0] or 0,
+    "monthly": spark.table(GOLD_MONTHLY_TABLE).agg(F.sum("approaches_count")).first()[0] or 0,
+}
+print(check)
+if len(set(check.values())) != 1:
+    raise ValueError(f"Gold não bate com a Silver: {check}")
 
 # COMMAND ----------
 
