@@ -45,12 +45,20 @@ databricks secrets put-secret nasa api_key
 
 ```bash
 databricks bundle validate                 # valida (target dev)
-databricks bundle deploy                   # sobe para /Workspace/Users/<você>/neows_pipeline/dev
+databricks bundle deploy                   # sobe para /Workspace/Users/<você>/.bundle/neows_pipeline/dev
 databricks bundle run nasa_neows_pipeline  # executa o job
 databricks bundle deploy -t prod           # deploy em produção
 ```
 
-Use `-p <perfil>` se o workspace não for o do perfil padrão do `~/.databrickscfg`. No target `dev` o agendamento fica pausado.
+O host do workspace não está no `databricks.yml`: fica no perfil do `~/.databrickscfg` (ex.: `-p lakehouse`), e o arquivo é igual para todo mundo. No target `dev` o agendamento fica pausado.
+
+### Git folder e branches
+
+O repositório também está no workspace como **Git folder**, em `/Workspace/Users/<você>/neows_pipeline`. Ele é o código-fonte versionado (editar, `Pull`, `Commit & Push`); o Job roda a cópia que o `bundle deploy` coloca em `.bundle/neows_pipeline/<target>`. Depois de mudar o código, faça o commit e o deploy de novo.
+
+- O trabalho vai para a branch `dev`; a `main` só recebe por pull request.
+- Leia o diff antes de todo push.
+- O push pelo Git folder usa a credencial GitHub do workspace (*Settings > Linked accounts*). O token precisa de acesso a este repositório, com permissão *Contents: Read and write*.
 
 ### Parâmetros
 

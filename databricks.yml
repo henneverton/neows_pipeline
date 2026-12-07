@@ -1,4 +1,7 @@
 # Databricks Asset Bundle - pipeline medalhão NASA NeoWs (asteroides próximos da Terra)
+# O host fica no perfil (~/.databrickscfg, ex.: -p lakehouse): este arquivo é igual para todo mundo.
+# Sem root_path: o deploy vai para /Workspace/Users/<você>/.bundle/neows_pipeline/<target>, e a pasta
+# /Workspace/Users/<você>/neows_pipeline fica para o Git folder.
 bundle:
   name: neows_pipeline
 
@@ -9,12 +12,8 @@ targets:
   dev:
     mode: development        # prefixa recursos com [dev <usuário>] e pausa schedules
     default: true
-    workspace:
-      host: https://dbc-236c38b6-8d75.cloud.databricks.com
-      root_path: /Workspace/Users/${workspace.current_user.userName}/neows_pipeline/${bundle.target}
 
   prod:
     mode: production
     workspace:
-      host: https://dbc-236c38b6-8d75.cloud.databricks.com
-      root_path: /Workspace/Users/${workspace.current_user.userName}/neows_pipeline/${bundle.target}
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
