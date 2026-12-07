@@ -1,0 +1,24 @@
+resources:
+  jobs:
+    nasa_neows_pipeline:
+      name: nasa_neows_pipeline
+      description: NASA NeoWs (asteroides próximos da Terra) - bronze -> silver -> gold
+      parameters:
+        - name: catalog
+          default: ${var.catalog}
+      schedule:
+        quartz_cron_expression: "0 0 6 * * ?"   # diário às 06:00
+        timezone_id: America/Sao_Paulo
+        pause_status: PAUSED
+      tasks:
+        - task_key: bronze_ingest
+          notebook_task:
+            notebook_path: ../src/nasa_neows/01_bronze_ingest.py
+        - task_key: silver_transform
+          depends_on: [{ task_key: bronze_ingest }]
+          notebook_task:
+            notebook_path: ../src/nasa_neows/02_silver_transform.py
+        - task_key: gold_aggregate
+          depends_on: [{ task_key: silver_transform }]
+          notebook_task:
+            notebook_path: ../src/nasa_neows/03_gold_aggregate.py

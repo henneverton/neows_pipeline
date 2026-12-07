@@ -1,0 +1,58 @@
+# =====================================================================
+# neows_pipeline - .gitignore
+# SOBE para o GitHub: databricks.yml, resources/, src/, .github/, README.md
+# NÃO SOBE: estado local do bundle, segredos, ambientes e lixo de IDE/SO
+# =====================================================================
+
+# --- Databricks Asset Bundles (estado local do deploy, gerado pela CLI) ---
+.databricks/
+.bundle/
+
+# --- Segredos e credenciais (NUNCA versionar) ---
+.env
+.env.*
+!.env.example
+.databrickscfg
+*.pem
+*.key
+secrets.*
+*_secret*
+*token*
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- Ambientes virtuais ---
+.venv/
+venv/
+env/
+
+# --- Jupyter ---
+.ipynb_checkpoints/
+
+# --- Dados locais / exports (os dados vivem no Unity Catalog, não no repo) ---
+data/
+*.csv
+*.parquet
+*.json.gz
+*.log
+
+# --- IDEs ---
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# --- Sistema operacional ---
+.DS_Store
+Thumbs.db
+desktop.ini
