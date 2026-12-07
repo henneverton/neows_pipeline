@@ -1,4 +1,4 @@
-# Databricks Asset Bundle - pipelines medalhão (NASA NeoWs + Open-Meteo)
+# Databricks Asset Bundle - pipeline medalhão NASA NeoWs (asteroides próximos da Terra)
 bundle:
   name: neows_pipeline
 

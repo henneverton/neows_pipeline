@@ -3,6 +3,7 @@ resources:
     nasa_neows_pipeline:
       name: nasa_neows_pipeline
       description: NASA NeoWs (asteroides próximos da Terra) - bronze -> silver -> gold
+      max_concurrent_runs: 1   # dois MERGE simultâneos na Silver dariam conflito
       parameters:
         - name: catalog
           default: ${var.catalog}

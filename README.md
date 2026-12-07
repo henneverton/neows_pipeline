@@ -1,20 +1,19 @@
 # neows_pipeline
 
-Pipelines de dados em arquitetura medalhão (bronze → silver → gold) no Databricks, empacotados como **Databricks Asset Bundle**.
+Pipeline de dados em arquitetura medalhão (bronze → silver → gold) no Databricks, empacotado como **Databricks Asset Bundle**, com dados de asteroides próximos da Terra da API **NASA NeoWs**.
 
-| Pipeline | Fonte | Schema | Notebooks |
+| Job | Fonte | Schema | Notebooks |
 |---|---|---|---|
 | `nasa_neows_pipeline` | NASA NeoWs (asteroides) | `<catalog>.nasa_neo` | [src/nasa_neows](src/nasa_neows) |
-| `open_meteo_pipeline` | Open-Meteo (clima histórico) | `<catalog>.open_meteo` | [src/open_meteo](src/open_meteo) |
 
-Detalhes da API da NASA: [src/nasa_neows/README_API_NeoWs.md](src/nasa_neows/README_API_NeoWs.md).
+Detalhes da API: [src/nasa_neows/README_API_NeoWs.md](src/nasa_neows/README_API_NeoWs.md).
 
 ## Estrutura
 
 ```
-databricks.yml          # definição do bundle (targets dev/prod, variável catalog)
-resources/*.job.yml     # um job por pipeline (3 tasks encadeadas, compute serverless)
-src/<pipeline>/         # notebooks 00_config, 01_bronze, 02_silver, 03_gold
+databricks.yml                  # definição do bundle (targets dev/prod, variável catalog)
+resources/nasa_neows.job.yml    # job com 3 tasks encadeadas, compute serverless
+src/nasa_neows/                 # notebooks 00_config, 01_bronze, 02_silver, 03_gold
 ```
 
 ## Uso
@@ -30,7 +29,7 @@ Catálogo padrão: `workspace`. Para trocar: `databricks bundle deploy --var="ca
 
 ## Segredos
 
-A NASA usa `DEMO_KEY` se não houver secret. Para usar chave própria:
+O job da NASA exige chave própria (grátis em https://api.nasa.gov) no secret `nasa/api_key`; sem ele, falha logo no `00_config`:
 
 ```bash
 databricks secrets create-scope nasa
