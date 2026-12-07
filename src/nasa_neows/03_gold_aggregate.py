@@ -6,11 +6,11 @@
 # MAGIC
 # MAGIC | | |
 # MAGIC |---|---|
-# MAGIC | **Parâmetros** | nenhum |
+# MAGIC | **Parâmetros** | `top_n` (padrão 50): parâmetro da task, tamanho do ranking de passagens mais próximas |
 # MAGIC | **Entra** | `neows.silver.neo_approaches` |
 # MAGIC | **Sai** | `neows.gold.neo_daily` · 1 linha por dia |
 # MAGIC | | `neows.gold.neo_monthly` · 1 linha por mês |
-# MAGIC | | `neows.gold.neo_closest_approaches` · as 50 posições de passagens mais próximas |
+# MAGIC | | `neows.gold.neo_closest_approaches` · as `top_n` posições de passagens mais próximas |
 # MAGIC | **Filtro** | só `orbiting_body = 'Earth'` e `qualidade_ok`: a Silver guarda tudo, o filtro mora aqui |
 # MAGIC | **Regra** | recalculadas inteiras a cada execução, **direto da Silver**, com `COMMENT` e conferência no fim |
 # MAGIC
@@ -46,7 +46,11 @@ GOLD_CLOSEST_TABLE = "neows.gold.neo_closest_approaches"
 
 from pyspark.sql import functions as F, Window
 
-silver = spark.table(SILVER_TABLE).filter("orbiting_body = 'Earth' AND qualidade_ok")
+# Parâmetro da task (base_parameters no job): só a Gold lê, por isso não é parâmetro do Job.
+dbutils.widgets.text("top_n", "50")
+TOP_N = int(dbutils.widgets.get("top_n"))
+
+silver =spark.table(SILVER_TABLE).filter("orbiting_body = 'Earth' AND qualidade_ok")
 
 def save(df, table: str, comment: str) -> None:
     df.write.format("delta").mode("overwrite").option("overwriteSchema", "true").saveAsTable(table)
@@ -137,14 +141,14 @@ save(monthly, GOLD_MONTHLY_TABLE,
 closest = (
     silver
     .withColumn("rank_closest", F.dense_rank().over(Window.orderBy("miss_distance_km")))
-    .filter("rank_closest <= 50")
+    .filter(F.col("rank_closest") <= TOP_N)
     .select("rank_closest", "neo_name", "approach_date", "miss_distance_km", "miss_distance_lunar",
             "velocity_km_s", "diameter_avg_m", "is_hazardous", "jpl_url")
     .orderBy("rank_closest")
 )
 save(closest, GOLD_CLOSEST_TABLE,
-     "Top 50 posições de passagens mais próximas da Terra no período carregado. Usa dense_rank: distâncias "
-     "empatadas dividem a posição, então pode haver mais de 50 linhas. Origem: neows.silver.neo_approaches, "
+     f"Top {TOP_N} posições de passagens mais próximas da Terra no período carregado. Usa dense_rank: distâncias "
+     f"empatadas dividem a posição, então pode haver mais de {TOP_N} linhas. Origem: neows.silver.neo_approaches, "
      "orbiting_body = Earth e qualidade_ok")
 
 # COMMAND ----------

@@ -2,12 +2,24 @@ resources:
   jobs:
     nasa_neows_pipeline:
       name: nasa_neows_pipeline
-      description: NASA NeoWs (asteroides próximos da Terra) - bronze -> silver -> gold
+      description: NASA NeoWs (asteroides próximos da Terra) - landing -> bronze -> silver -> gold
       max_concurrent_runs: 1   # dois MERGE simultâneos na Silver dariam conflito
       schedule:
         quartz_cron_expression: "0 0 6 * * ?"   # diário às 06:00
         timezone_id: America/Sao_Paulo
         pause_status: PAUSED
+
+      # Parâmetros do Job: mudam entre execuções e chegam a todas as tasks (só a Bronze os lê).
+      # Vazios = últimos 30 dias. Carga histórica: "Run now with different parameters".
+      # extrair = "sim": a NeoWs é rebuscada todo dia de propósito (revisões de órbita).
+      parameters:
+        - name: start_date
+          default: ""
+        - name: end_date
+          default: ""
+        - name: extrair
+          default: "sim"
+
       tasks:
         - task_key: bronze_ingest
           notebook_task:
@@ -20,3 +32,6 @@ resources:
           depends_on: [{ task_key: silver_transform }]
           notebook_task:
             notebook_path: ../src/nasa_neows/03_gold_aggregate.py
+            # Parâmetro da task: só a Gold lê. Se fosse parâmetro do Job, valeria para todas e venceria o base_parameters.
+            base_parameters:
+              top_n: "50"
