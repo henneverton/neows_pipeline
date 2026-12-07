@@ -5,11 +5,6 @@ bundle:
 include:
   - resources/*.yml
 
-variables:
-  catalog:
-    description: Catálogo Unity Catalog onde os schemas/tabelas serão criados
-    default: workspace
-
 targets:
   dev:
     mode: development        # prefixa recursos com [dev <usuário>] e pausa schedules

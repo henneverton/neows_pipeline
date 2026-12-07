@@ -15,12 +15,11 @@
 |---|---|
 | Tipo | API key enviada como parâmetro `api_key` |
 | Chave gratuita | Cadastro em api.nasa.gov (nome e e-mail); a chave chega na hora |
-| Chave de teste | `DEMO_KEY`, com limite baixo |
-| Limite com chave própria | Cerca de 1.000 requisições por hora |
-| Limite com `DEMO_KEY` | Cerca de 30 por hora e 50 por dia, por IP |
-| Limite excedido | HTTP `429` |
+| Limite com chave própria | 2.000 requisições por hora (medido em 2026-12-07 via header `X-Ratelimit-Limit`) |
+| Limite excedido | HTTP `429`. Header `X-Ratelimit-Remaining` mostra o saldo |
+| Erros sem retry | `403` (chave ausente/inválida), `400` (data inválida ou janela > 8 dias) |
 
-**Boas práticas:** não grave a chave no código nem nas tabelas. Use *secret scope* no Databricks. No pipeline, a `source_url` do Bronze é gravada sem a chave.
+**Boas práticas:** não grave a chave no código nem nas tabelas. Use *secret scope* no Databricks. A API devolve a chave nos `links` do JSON; o Bronze mascara `api_key=***` tanto na `source_url` quanto no `raw_json`.
 
 ## 3. Endpoints
 
@@ -33,7 +32,7 @@
 
 ### Restrições do `/feed`
 
-- Intervalo máximo de **7 dias** por chamada. Períodos maiores exigem várias janelas.
+- Intervalo máximo: `end_date - start_date <= 7`, ou seja, **8 dias inclusivos** por chamada (9 dias retorna 400).
 - Datas no formato `YYYY-MM-DD`.
 - Sem `end_date`, a API assume 7 dias após `start_date`.
 
@@ -90,32 +89,41 @@
 | `miss_distance` | Distância mínima de passagem em UA, distâncias lunares e km |
 | `orbiting_body` | Corpo celeste da aproximação (normalmente `Earth`) |
 
-**Unidades úteis:** 1 distância lunar ≈ 384.400 km. 1 UA (unidade astronômica) ≈ 149,6 milhões de km.
+**Unidades úteis:** 1 distância lunar = 384.570 km na NeoWs (conferido nos dados: `miss_distance.kilometers / miss_distance.lunar`; a média astronômica é ~384.400 km). 1 UA (unidade astronômica) ≈ 149,6 milhões de km.
 
 ## 6. Arquitetura do pipeline (medalhão)
 
 | Camada | Tabela | Conteúdo |
 |---|---|---|
-| **Bronze** | `bronze_neo_feed_raw` | JSON bruto por janela de 7 dias, com `ingestion_ts` e `batch_id`. Append-only. |
-| **Silver** | `silver_neo_approaches` | Uma linha por asteroide e aproximação, com tipos corretos, validações e `MERGE` idempotente. |
-| **Gold** | `gold_neo_daily` | Asteroides, perigosos, velocidade máxima, menor distância e maior diâmetro por dia |
-| **Gold** | `gold_neo_monthly` | Resumo mensal, % de perigosos e variação mês a mês |
-| **Gold** | `gold_neo_closest_approaches` | Top 50 passagens mais próximas da Terra |
+| **Bronze** | `neows.bronze.neo_feed_raw` | JSON bruto por janela de 8 dias, com `ingestion_ts` e `batch_id`. Append-only, com conferência de completude. |
+| **Silver** | `neows.silver.neo_approaches` | Uma linha por asteroide e aproximação, schema explícito com `COMMENT`, Change Data Feed e `MERGE` idempotente. |
+| **Gold** | `neows.gold.neo_daily` | Asteroides, perigosos, velocidade máxima, menor distância e maior diâmetro por dia |
+| **Gold** | `neows.gold.neo_monthly` | Resumo mensal, % de perigosos, meses completos e variação mês a mês |
+| **Gold** | `neows.gold.neo_closest_approaches` | Top 50 passagens mais próximas da Terra |
 
-### Regras de qualidade na Silver
+### Regras por camada
 
-- `neo_id` e `approach_date` não podem ser nulos.
-- Velocidade maior que 0.
-- Distância maior ou igual a 0.
-- Diâmetro máximo maior ou igual ao mínimo.
+**Bronze**
+- `element_count` tem que bater com o total de asteroides da resposta, e todas as datas da janela têm que estar presentes. Senão o job falha.
+- A janela móvel de 30 dias se repete de propósito: a Bronze guarda o que a API dizia em cada ingestão.
+
+**Silver**
+- Só sai linha sem chave (`neo_id`, `approach_date` ou `orbiting_body` nulos).
+- Valores implausíveis ficam, com `qualidade_ok = false`: velocidade <= 0, distância < 0 ou diâmetro máximo < mínimo.
 - Deduplicação por `neo_id + approach_date + orbiting_body`, mantendo a ingestão mais recente.
+- `MERGE` só atualiza quando o `row_hash` (colunas de negócio) muda: rodar de novo sem revisão da NASA mexe em zero linhas.
+
+**Gold**
+- Só `orbiting_body = 'Earth'` e `qualidade_ok`, sempre calculada direto da Silver.
+- `mom_change_pct` só entre dois meses completos e consecutivos.
+- No fim, a soma das Gold diária e mensal é conferida contra a Silver.
 
 ## 7. Limitações e cuidados
 
 - **Limite de requisições:** use chave própria e `sleep` e retry em caso de `429`.
-- **Janela de 7 dias:** backfills longos geram muitas chamadas (1 ano ≈ 53 chamadas).
+- **Janela de 8 dias:** 1 ano ≈ 46 chamadas; com 2.000 req/hora, um backfill desde 1990 cabe em ~1 hora.
 - **Diâmetros são estimativas,** calculados a partir da magnitude.
-- **Dados futuros mudam:** previsões de aproximações podem ser refinadas, e por isso o `MERGE` atualiza registros existentes.
+- **Dados futuros mudam:** previsões de aproximações podem ser refinadas, e por isso o `MERGE` atualiza registros existentes. O Change Data Feed da Silver guarda o antes e o depois (`table_changes`).
 - **Campos como string:** velocidade e distância precisam de conversão explícita.
 
 ## 8. Ideias de análise

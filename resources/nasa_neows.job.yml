@@ -4,9 +4,6 @@ resources:
       name: nasa_neows_pipeline
       description: NASA NeoWs (asteroides próximos da Terra) - bronze -> silver -> gold
       max_concurrent_runs: 1   # dois MERGE simultâneos na Silver dariam conflito
-      parameters:
-        - name: catalog
-          default: ${var.catalog}
       schedule:
         quartz_cron_expression: "0 0 6 * * ?"   # diário às 06:00
         timezone_id: America/Sao_Paulo
