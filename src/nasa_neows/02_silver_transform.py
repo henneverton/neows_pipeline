@@ -65,7 +65,7 @@ CREATE TABLE IF NOT EXISTS {SILVER_TABLE} (
   miss_distance_au     DOUBLE    COMMENT 'Distância mínima de passagem, em unidades astronômicas',
   qualidade_ok         BOOLEAN   NOT NULL COMMENT 'false se velocidade <= 0, distância < 0 ou diâmetro máximo < mínimo. A linha fica; a Gold filtra',
   row_hash             STRING    NOT NULL COMMENT 'SHA-256 das colunas de negócio. O MERGE só atualiza quando ele muda',
-  ingestion_ts         TIMESTAMP COMMENT 'Ingestão na Bronze de onde veio a versão atual',
+  ingestion_ts         TIMESTAMP COMMENT 'Quando a API devolveu a versão atual (gravação do arquivo na landing). Decide qual ingestão é a mais nova',
   silver_processed_ts  TIMESTAMP COMMENT 'Quando o MERGE gravou esta versão',
   CONSTRAINT neo_approaches_pk PRIMARY KEY (neo_id, approach_date, orbiting_body)
 )
@@ -167,21 +167,38 @@ parsed = (
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## 3 · Escopo: só sai o que não tem chave
-# MAGIC Sem `neo_id`, `approach_date` ou `orbiting_body` a linha não casa no `MERGE` e seria reinserida a cada execução.
-# MAGIC O resto fica, com `qualidade_ok` dizendo se os valores são fisicamente plausíveis (valor nulo não reprova).
+# MAGIC ## 3 · Escopo e regras de qualidade
+# MAGIC Cada regra saiu de olhar o dado, e cada uma decide o que acontece com a linha que a viola:
+# MAGIC
+# MAGIC | Regra | Por quê | O que acontece |
+# MAGIC |---|---|---|
+# MAGIC | chave sem nulo (`neo_id`, `approach_date`, `orbiting_body`) | sem chave a linha não casa no `MERGE` e seria reinserida a cada execução | **sai da Silver** |
+# MAGIC | velocidade relativa > 0 | asteroide parado em relação à Terra não é aproximação | fica, com `qualidade_ok = false` |
+# MAGIC | distância de passagem >= 0 | distância negativa não existe | fica, com `qualidade_ok = false` |
+# MAGIC | diâmetro máximo >= mínimo | a faixa estimada não pode estar invertida | fica, com `qualidade_ok = false` |
+# MAGIC | uma linha por chave, e Silver = Bronze | duplicata ou perda contaminaria a Gold | **o job falha** (seção 6) |
+# MAGIC
+# MAGIC Escopo: a Silver guarda **todos** os corpos orbitados que a API mandar e as linhas implausíveis, marcadas.
+# MAGIC Quem filtra (`orbiting_body = 'Earth'` e `qualidade_ok`) é a Gold, onde a pergunta é conhecida. Valor nulo não
+# MAGIC reprova: falta de dado não é dado errado.
+# MAGIC
+# MAGIC Uma regra que parece óbvia e **não** vale aqui: "data não pode estar no futuro". Na NeoWs, aproximação futura é
+# MAGIC previsão, e é dado bom: o `/feed` aceita datas futuras e a Bronze rebusca até hoje.
 
 # COMMAND ----------
 
 key_ok = F.col("neo_id").isNotNull() & F.col("approach_date").isNotNull() & F.col("orbiting_body").isNotNull()
 with_key = parsed.filter(key_ok)
-print(f"linhas sem chave descartadas: {parsed.filter(~key_ok).count()}")
+sem_chave = parsed.filter(~key_ok).count()
 
-quality = (
-    F.coalesce(F.col("velocity_km_s") > 0, F.lit(True))
-    & F.coalesce(F.col("miss_distance_km") >= 0, F.lit(True))
-    & F.coalesce(F.col("diameter_max_m") >= F.col("diameter_min_m"), F.lit(True))
-)
+REGRAS = {
+    "velocidade relativa > 0": F.col("velocity_km_s") > 0,
+    "distância de passagem >= 0": F.col("miss_distance_km") >= 0,
+    "diâmetro máximo >= mínimo": F.col("diameter_max_m") >= F.col("diameter_min_m"),
+}
+quality = F.lit(True)
+for regra in REGRAS.values():
+    quality = quality & F.coalesce(regra, F.lit(True))
 
 # COMMAND ----------
 
@@ -209,6 +226,20 @@ updates = (
     .withColumn("silver_processed_ts", F.current_timestamp())
     .select(*COLUNAS)                      # mesma ordem e mesmos nomes da tabela, ou erro aqui
 )
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC Quantas linhas cada regra pega, antes do `MERGE`. Chave nula é contada na Bronze explodida (todas as
+# MAGIC ingestões); as demais, na versão mais recente de cada aproximação, que é o que entra na Silver.
+
+# COMMAND ----------
+
+violacoes = updates.agg(*[F.count_if(~F.coalesce(c, F.lit(True))).alias(r) for r, c in REGRAS.items()]).first()
+dq = [("chave sem nulo", sem_chave, "sai da Silver")] + [
+    (r, violacoes[r], "fica, qualidade_ok = false") for r in REGRAS
+]
+display(spark.createDataFrame(dq, "regra STRING, linhas_que_violam LONG, o_que_acontece STRING"))
 
 # COMMAND ----------
 
@@ -245,8 +276,8 @@ display(result)
 # MAGIC repetida. Se perder ou duplicar linhas, a Gold herda o erro, e a conferência da Gold não percebe: ela compara
 # MAGIC com a Silver. Diferença aqui falha o job.
 # MAGIC
-# MAGIC Depois, quantas linhas ficaram com `qualidade_ok = false`. Um número alto vale investigar antes de olhar a Gold:
-# MAGIC ou a NASA mudou algo, ou a regra está errada.
+# MAGIC Depois, quantas linhas da Silver inteira estão com `qualidade_ok = false`. Um número alto vale investigar antes
+# MAGIC de olhar a Gold: ou a NASA mudou algo, ou a regra está errada.
 
 # COMMAND ----------
 
