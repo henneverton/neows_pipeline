@@ -219,3 +219,4 @@ Idempotência em cada etapa: a extração pelo nome fixo do arquivo (dia + janel
 - Portal de APIs da NASA (seção *Asteroids - NeoWs*): https://api.nasa.gov
 - CNEOS (*Center for Near Earth Object Studies*): https://cneos.jpl.nasa.gov
 - Sistema Sentry: https://cneos.jpl.nasa.gov/sentry
+- Auto Loader (carga da landing para a Bronze): https://docs.databricks.com/aws/en/ingestion/cloud-object-storage/auto-loader/
