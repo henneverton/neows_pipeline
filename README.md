@@ -15,7 +15,6 @@ Detalhes da API da NASA: [src/nasa_neows/README_API_NeoWs.md](src/nasa_neows/REA
 databricks.yml          # definição do bundle (targets dev/prod, variável catalog)
 resources/*.job.yml     # um job por pipeline (3 tasks encadeadas, compute serverless)
 src/<pipeline>/         # notebooks 00_config, 01_bronze, 02_silver, 03_gold
-.github/workflows/      # deploy automático no push para main
 ```
 
 ## Uso
